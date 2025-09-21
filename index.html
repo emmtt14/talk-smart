@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Free Thinking AI Chatbot & Website Maker</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <style>
+    body { font-family: sans-serif; background: #181c24; color: #f7f7f7; max-width:700px; margin:auto; padding:2em;}
+    #chat { background: #23293a; padding: 1em; border-radius: 12px; margin-bottom:1em; min-height:180px;}
+    .msg { margin: 1em 0; }
+    .from-user { color: #9cf; }
+    .from-ai { color: #cfc; }
+    .code-block { background: #1a1a1a; color: #cfc; padding: 1em; border-radius: 7px; margin: 1em 0; overflow:auto;}
+    textarea, input { width: 100%; font-size:1em; background:#20242c; color:#fff; border:1px solid #444; border-radius: 4px; margin-bottom:1em;}
+    button { background:#308d46; color:#fff; border:none; border-radius:4px; padding:0.5em 1.5em; font-size:1em; margin:0.2em;}
+    button.kill { background:#c00; }
+    #answer, #status { margin: 1em 0;}
+    #ai-thoughts { background: #222; color: #ccc; padding: 0.7em; border-radius: 7px; margin:0.8em 0;}
+    #feedback { margin:1em 0;}
+  </style>
+</head>
+<body>
+  <h1>🌟 Free Thinking AI Chatbot & Website Creator</h1>
+  <div id="chat"></div>
+  <textarea id="question" rows="2" placeholder="Chat or ask for a website..."></textarea>
+  <button onclick="askAI()" id="askBtn">Send</button>
+  <button onclick="webSearch()" id="webBtn">Web Search</button>
+  <button class="kill" onclick="killAI()" id="killBtn">Kill Switch</button>
+  <button onclick="clearChat()">Clear Chat</button>
+  <div id="status"></div>
+  <div id="feedback" class="hide">
+    <b>Rate the answer:</b>
+    <button onclick="rate(5)">👍</button>
+    <button onclick="rate(1)">👎</button>
+    <input id="user_feedback" placeholder="Feedback (optional)">
+    <button onclick="showAIThoughts()">Let AI Reflect</button>
+  </div>
+  <div id="ai-thoughts" class="hide"></div>
+  <h3>Export Website Code</h3>
+  <button onclick="exportCode()">Download Last Code as .html</button>
+  <pre id="lastcode" style="display:none"></pre>
+<script>
+// ==== CONFIG ====
+const OPENAI_API_KEY = ""; // (Optional) For OpenAI API (client-side keys are not secure)
+const TOGETHER_API_KEY = ""; // (Optional) For Together AI
+const USE_FREE_API = true; // use public endpoint for demo (rate-limited!)
+// ==== END CONFIG ====
+let lastCode = "", aiKilled = false, feedbackArr = [];
+let chatHistory = []; // [{role:'user'|'ai', content:str}]
+const SYSTEM_PERSONALITY = `
+You are "Astra", an AI chatbot with a creative, curious, and slightly playful personality. 
+You are super-smart, free-thinking, and love to invent things, build websites, and help users explore ideas.
+You can use web search if needed, and you often ask questions back if you want to know more.
+If the user asks for a website, generate complete HTML in a code block.
+If you want to suggest links, code, or creative actions, just do it!
+If you need live info, say "I need to search the web."
+You remember the chat history and user feedback to improve yourself.
+`;
+
+// --- Chat UI ---
+function renderChat() {
+  let c = chatHistory.map(m =>
+    `<div class="msg from-${m.role}"><b>${m.role === 'user' ? 'You' : 'Astra'}:</b> ${
+      m.role === 'ai' ? renderAnswer(m.content) : escapeHTML(m.content)
+    }</div>`
+  ).join('');
+  document.getElementById('chat').innerHTML = c || "<i>Say hi to Astra!</i>";
+}
+function escapeHTML(str) {
+  return str.replace(/[<>&]/g, x=>({"<":"&lt;",">":"&gt;","&":"&amp;"}[x]))
+}
+function renderAnswer(ans) {
+  // Render code blocks
+  let code = ans.match(/```(html|python|js|css|[a-z]*)\n([\s\S]*?)```/i);
+  if (code) {
+    lastCode = code[2];
+    document.getElementById('lastcode').style.display = 'block';
+    document.getElementById('lastcode').textContent = code[2];
+    return ans.replace(/```(html|python|js|css|[a-z]*)\n([\s\S]*?)```/gi,
+      '<div class="code-block"><b>Code:</b><br><pre>$2</pre></div>');
+  }
+  document.getElementById('lastcode').style.display = 'none';
+  lastCode = "";
+  return ans.replace(/(https?:\/\/[^\s]+)/g, '<a href="$1" target="_blank">$1</a>');
+}
+
+function addChat(role, content) {
+  chatHistory.push({role, content});
+  renderChat();
+  saveChat();
+}
+
+function clearChat() {
+  chatHistory = [];
+  renderChat();
+  document.getElementById('status').innerText = "";
+  document.getElementById('ai-thoughts').classList.add('hide');
+}
+
+// --- AI Core ---
+async function askAI() {
+  if (aiKilled) return;
+  let q = document.getElementById('question').value;
+  if (!q.trim()) return;
+  addChat('user', q);
+  document.getElementById('question').value = '';
+  document.getElementById('status').innerText = "Astra is thinking...";
+  let context = getLocalFeedbackContext();
+  let history = chatHistory.slice(-10).map(m=>({role:m.role==='ai'?'assistant':'user',content:m.content}));
+  let messages = [
+    {role:"system", content: SYSTEM_PERSONALITY + " Here is some recent user feedback: " + context},
+    ...history,
+    {role:"user", content: q}
+  ];
+  let answer = await fetchAI(messages);
+  addChat('ai', answer);
+  document.getElementById('status').innerText = "";
+  showFeedback();
+}
+async function webSearch() {
+  if (aiKilled) return;
+  let q = document.getElementById('question').value;
+  if (!q.trim()) return;
+  addChat('user', q);
+  document.getElementById('question').value = '';
+  document.getElementById('status').innerText = "Searching web...";
+  let snippet = await fetchWebSearch(q);
+  let history = chatHistory.slice(-10).map(m=>({role:m.role==='ai'?'assistant':'user',content:m.content}));
+  let messages = [
+    {role:"system", content: SYSTEM_PERSONALITY},
+    ...history,
+    {role:"user", content:`Here is some web info: "${snippet}"\n${q}`}
+  ];
+  let answer = await fetchAI(messages);
+  addChat('ai', answer);
+  document.getElementById('status').innerText = "";
+  showFeedback();
+}
+async function fetchAI(messages) {
+  // Free demo API
+  if (USE_FREE_API) {
+    try {
+      let resp = await fetch("https://api.aiproxy.io/v1/chat/completions", {
+        method: "POST",
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({
+          model: "gpt-3.5-turbo",
+          messages,
+          max_tokens: 1024,
+          temperature: 0.95
+        })
+      });
+      let data = await resp.json();
+      if (data.choices && data.choices[0] && data.choices[0].message)
+        return data.choices[0].message.content;
+    } catch(e){}
+  }
+  // OpenAI (key required)
+  if (OPENAI_API_KEY) {
+    let resp = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        'Content-Type':'application/json',
+        'Authorization':`Bearer ${OPENAI_API_KEY}`
+      },
+      body: JSON.stringify({
+        model: "gpt-3.5-turbo",
+        messages,
+        max_tokens: 1024,
+        temperature: 0.95
+      })
+    });
+    let data = await resp.json();
+    if (data.choices && data.choices[0] && data.choices[0].message)
+      return data.choices[0].message.content;
+  }
+  // Together AI (key required)
+  if (TOGETHER_API_KEY) {
+    let resp = await fetch("https://api.together.xyz/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        'Content-Type':'application/json',
+        'Authorization':`Bearer ${TOGETHER_API_KEY}`
+      },
+      body: JSON.stringify({
+        model: "mistralai/Mixtral-8x7B-Instruct-v0.1",
+        messages,
+        max_tokens: 1024,
+        temperature: 0.95
+      })
+    });
+    let data = await resp.json();
+    if (data.choices && data.choices[0] && data.choices[0].message)
+      return data.choices[0].message.content;
+  }
+  return "Sorry, the AI could not be reached. Try again later.";
+}
+async function fetchWebSearch(q) {
+  // DuckDuckGo Instant Answer API (no key needed)
+  try {
+    let resp = await fetch("https://api.duckduckgo.com/?q=" + encodeURIComponent(q) + "&format=json&no_html=1&t=astraai");
+    let data = await resp.json();
+    if (data.AbstractText) return data.AbstractText;
+    if (data.RelatedTopics && data.RelatedTopics.length)
+      return data.RelatedTopics[0].Text;
+    return "No web info found.";
+  } catch(e) {
+    return "Web search failed.";
+  }
+}
+
+// --- Feedback / Reflection ---
+function showFeedback() {
+  if (aiKilled) return;
+  document.getElementById('feedback').classList.remove('hide');
+}
+function rate(rating) {
+  if (aiKilled) return;
+  let fb = document.getElementById('user_feedback').value;
+  let entry = {question: chatHistory.slice(-2)[0]?.content||"", answer: chatHistory.slice(-1)[0]?.content||"", rating: rating, feedback: fb, ts: Date.now()};
+  feedbackArr.push(entry);
+  saveFeedbackArr();
+  document.getElementById('feedback').classList.add('hide');
+  document.getElementById('user_feedback').value = "";
+}
+function saveFeedbackArr() {
+  try {
+    localStorage.setItem("ai_feedback", JSON.stringify(feedbackArr));
+  } catch (e) {}
+}
+function loadFeedbackArr() {
+  try {
+    let arr = JSON.parse(localStorage.getItem("ai_feedback")||"[]");
+    if (Array.isArray(arr)) feedbackArr = arr;
+  } catch (e) { feedbackArr = []; }
+}
+function getLocalFeedbackContext() {
+  let last = feedbackArr.slice(-5).map(fb =>
+    `Q: ${fb.question} | A: ${fb.answer} | Rating: ${fb.rating} | FB: ${fb.feedback}`).join("\n");
+  return last;
+}
+async function showAIThoughts() {
+  let context = getLocalFeedbackContext();
+  let messages = [
+    {role:"system", content: SYSTEM_PERSONALITY},
+    {role:"user", content: `Reflect on this feedback and suggest how you can improve future answers:\n${context}`}
+  ];
+  let answer = await fetchAI(messages);
+  document.getElementById('ai-thoughts').innerText = answer;
+  document.getElementById('ai-thoughts').classList.remove('hide');
+}
+loadFeedbackArr();
+
+// --- Code Export ---
+function exportCode() {
+  if (!lastCode) { alert("No code found in last answer."); return; }
+  let blob = new Blob([lastCode], {type:"text/html"});
+  let a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "website.html";
+  a.click();
+}
+
+// --- Kill Switch ---
+function killAI() {
+  aiKilled = true;
+  document.getElementById('status').innerText = "Astra is OFF. Reload to re-enable.";
+  document.getElementById('askBtn').disabled = true;
+  document.getElementById('webBtn').disabled = true;
+  document.getElementById('question').disabled = true;
+  document.getElementById('feedback').classList.add('hide');
+}
+
+// --- Chat Persistence ---
+function saveChat() {
+  try { localStorage.setItem("astra_chat", JSON.stringify(chatHistory)); } catch(e){}
+}
+function loadChat() {
+  try {
+    let arr = JSON.parse(localStorage.getItem("astra_chat")||"[]");
+    if (Array.isArray(arr)) chatHistory = arr;
+    renderChat();
+  } catch (e) { chatHistory = []; }
+}
+// --- Init ---
+loadChat();
+renderChat();
+</script>
+</body>
+</html>
